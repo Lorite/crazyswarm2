@@ -326,7 +326,11 @@ class CrazyflieServer(Node):
         return response
 
     def _notify_setpoints_stop_callback(self, request, response, name='all'):
-        self.get_logger().info(f'[{name}] Notify setpoint stop not yet implemented')
+        self.get_logger().info(f'[{name}] notify_setpoints_stop: back to the high-level commander')
+        cfs = self.cfs if name == 'all' else {name: self.cfs[name]}
+        for _, cf in cfs.items():
+            if cf._isGroup(request.group_mask):
+                cf.notifySetpointsStop(request.remain_valid_millisecs)
         return response
 
     def _upload_trajectory_callback(self, request, response, name='all'):

@@ -7,6 +7,8 @@ Crazyflie Software-In-The-Loop Wrapper that uses the firmware Python bindings.
 """
 from __future__ import annotations
 
+import functools
+
 import cffirmware as firm
 import numpy as np
 from transforms3d.euler import quat2euler
@@ -29,6 +31,29 @@ def copy_svec(v):
     return firm.mkvec(v.x, v.y, v.z)
 
 
+def _high_level(method):
+    """A high-level command. While streamed setpoints hold the priority the firmware still plans it, from the state
+    estimate (its stopped planner keeps the last setpoint at the estimate), but uses its setpoints only after
+    notifySetpointsStop(); a streamed setpoint before that stops the plan again."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        if not self.stream_latched:
+            return method(self, *args, **kwargs)
+        self.cmdHl_pos = copy_svec(self.state.position)
+        self.cmdHl_vel = copy_svec(self.state.velocity)
+        self.cmdHl_yaw = np.radians(self.state.attitude.yaw)
+        if not self._warned_ignored:
+            print(f'[{self.name}] {method.__name__}() planned, waiting: streamed setpoints hold the priority '
+                  'until notifySetpointsStop()', flush=True)
+            self._warned_ignored = True
+        self.mode = CrazyflieSIL.MODE_HIGH_POLY
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self.mode = CrazyflieSIL.MODE_LOW_FULLSTATE
+    return wrapper
+
+
 class CrazyflieSIL:
 
     # Flight modes.
@@ -37,6 +62,12 @@ class CrazyflieSIL:
     MODE_LOW_FULLSTATE = 2
     MODE_LOW_POSITION = 3
     MODE_LOW_VELOCITY = 4
+
+    # The firmware's commander watchdog for streamed setpoints (supervisor.c): after 0.5 s without one the
+    # supervisor levels the drone out (keeps z, roll and pitch 0), after 2 s it cuts the motors and stays
+    # in that exception until a reboot.
+    STREAM_WDT_LEVEL_OUT_S = 0.5
+    STREAM_WDT_SHUTDOWN_S = 2.0
 
     def __init__(self, name, initialPosition, controller_name, time_func):
         # Core.
@@ -58,6 +89,17 @@ class CrazyflieSIL:
 
         # current setpoint
         self.setpoint = firm.setpoint_t()
+
+        # Streamed-setpoint priority, as the firmware has it (commander.c, Lorite fork 2026-12-02): a
+        # streamed setpoint outranks the high-level commander and stops its planner. A high-level
+        # command during the stream is planned, but its setpoints wait for notifySetpointsStop(), and
+        # the next streamed setpoint stops that plan again. notifySetpointsStop() hands back to the
+        # planner as it is: a stopped one means motors off until the next high-level command. Before
+        # this the simulator flew a land() at once, so it hid both failures.
+        self.stream_latched = False
+        self.stream_t = None
+        self.wdt_shutdown = False
+        self._warned_ignored = False
 
         # latest sensor values.
         self.state = firm.state_t()
@@ -102,6 +144,7 @@ class CrazyflieSIL:
     def setGroupMask(self, groupMask):
         self.groupMask = groupMask
 
+    @_high_level
     def takeoff(self, targetHeight, duration, groupMask=0):
         if self._isGroup(groupMask):
             self.mode = CrazyflieSIL.MODE_HIGH_POLY
@@ -112,6 +155,7 @@ class CrazyflieSIL:
                 self.cmdHl_yaw,
                 targetHeight, targetYaw, duration, self.time_func())
 
+    @_high_level
     def land(self, targetHeight, duration, groupMask=0):
         if self._isGroup(groupMask):
             self.mode = CrazyflieSIL.MODE_HIGH_POLY
@@ -127,6 +171,7 @@ class CrazyflieSIL:
     #         self.mode = CrazyflieSIL.MODE_IDLE
     #         firm.plan_stop(self.planner)
 
+    @_high_level
     def goTo(self, goal, yaw, duration, relative=False, groupMask=0):
         if self._isGroup(groupMask):
             if self.mode != CrazyflieSIL.MODE_HIGH_POLY:
@@ -170,6 +215,7 @@ class CrazyflieSIL:
                 firm.poly4d_set(fwpiece, 3, coef, piece.poly_yaw[coef])
         self.trajectories[trajectoryId] = traj
 
+    @_high_level
     def startTrajectory(self,
                         trajectoryId: int,
                         timescale: float = 1.0,
@@ -184,13 +230,23 @@ class CrazyflieSIL:
             startfrom = self.cmdHl_pos
             firm.plan_start_trajectory(self.planner, traj, reverse, relative, startfrom)
 
-    # def notifySetpointsStop(self, remainValidMillisecs=100):
-    #     # No-op - the real Crazyflie prioritizes streaming setpoints over
-    #     # high-level commands. This tells it to stop doing that. We don't
-    #     # simulate this behavior.
-    #     pass
+    def notifySetpointsStop(self, remainValidMillisecs=100):
+        """Hand back to the high-level commander (commanderRelaxPriority). The firmware ignores
+        remainValidMillisecs since the push-based high-level commander (bitcraze #903, 2022): the
+        stopped planner sends a null setpoint at once, so the drone falls until a land() or goTo()."""
+        if not self.stream_latched:
+            return
+        self.stream_latched = False
+        self._warned_ignored = False
+        self.mode = CrazyflieSIL.MODE_HIGH_POLY
+        self.cmdHl_pos = copy_svec(self.state.position)   # crtpCommanderHighLevelTellState
+        self.cmdHl_vel = copy_svec(self.state.velocity)
+        self.cmdHl_yaw = np.radians(self.state.attitude.yaw)
 
     def cmdFullState(self, pos, vel, acc, yaw, omega):
+        self.stream_latched = True
+        self.stream_t = self.time_func()
+        firm.plan_stop(self.planner)   # commanderSetSetpoint stops the planner on every streamed setpoint
         self.mode = CrazyflieSIL.MODE_LOW_FULLSTATE
         self.setpoint.position.x = pos[0]
         self.setpoint.position.y = pos[1]
@@ -308,10 +364,34 @@ class CrazyflieSIL:
         if self.controller is None:
             return None
 
-        if self.mode == CrazyflieSIL.MODE_IDLE:
+        if self.mode == CrazyflieSIL.MODE_IDLE or self.wdt_shutdown:
+            return sim_data_types.Action([0, 0, 0, 0])
+        if self.mode == CrazyflieSIL.MODE_HIGH_POLY and firm.plan_is_stopped(self.planner):
+            # The stopped planner's null setpoint, and it keeps its last setpoint at the state estimate, so the next
+            # land() or goTo() starts where the drone is (crtpCommanderHighLevelGetSetpoint).
+            self.cmdHl_pos = copy_svec(self.state.position)
+            self.cmdHl_vel = copy_svec(self.state.velocity)
+            self.cmdHl_yaw = np.radians(self.state.attitude.yaw)
             return sim_data_types.Action([0, 0, 0, 0])
 
         time_in_seconds = self.time_func()
+        if self.stream_latched and self.mode == CrazyflieSIL.MODE_LOW_FULLSTATE:
+            age = time_in_seconds - self.stream_t
+            if age > CrazyflieSIL.STREAM_WDT_SHUTDOWN_S:
+                print(f'[{self.name}] no streamed setpoint for {age:.2f} s: the supervisor cuts the motors '
+                      '(latched until a restart)', flush=True)
+                self.wdt_shutdown = True
+                return sim_data_types.Action([0, 0, 0, 0])
+            if age > CrazyflieSIL.STREAM_WDT_LEVEL_OUT_S:
+                # supervisorOverrideSetpoint in supervisorStateWarningLevelOut: keep z, level the attitude.
+                self.setpoint.mode.x = firm.modeDisable
+                self.setpoint.mode.y = firm.modeDisable
+                self.setpoint.mode.roll = firm.modeAbs
+                self.setpoint.mode.pitch = firm.modeAbs
+                self.setpoint.mode.yaw = firm.modeVelocity
+                self.setpoint.attitude.roll = 0
+                self.setpoint.attitude.pitch = 0
+                self.setpoint.attitudeRate.yaw = 0
         # ticks is essentially the time in milliseconds as an integer
         tick = int(time_in_seconds * 1000)
         if self.controller_name != 'mellinger':
