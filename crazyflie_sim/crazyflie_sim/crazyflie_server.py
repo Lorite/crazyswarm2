@@ -14,6 +14,7 @@ from crazyflie_interfaces.msg import FullState, Hover
 from crazyflie_interfaces.srv import GoTo, Land, Takeoff
 from crazyflie_interfaces.srv import NotifySetpointsStop, StartTrajectory, UploadTrajectory
 from geometry_msgs.msg import Twist
+from rcl_interfaces.msg import SetParametersResult
 import rclpy
 from rclpy.node import Node
 import rowan
@@ -128,6 +129,20 @@ class CrazyflieServer(Node):
                 controller_name,
                 self.backend.time)
 
+        # The firmware parameters the SIL models (setFirmwareParam): the yaml's firmware_params of all, of the
+        # robot type and of the robot, in that order, as the real server applies them at connect, and at
+        # runtime the real server's parameter names <cf>.params.<group>.<name> and all.params.<group>.<name>.
+        for name, cf in self.cfs.items():
+            type_cf = robot_data[name]['type']
+            for source in (self._ros_parameters.get('all', {}),
+                           self._ros_parameters['robot_types'][type_cf],
+                           robot_data[name]):
+                for group, values in source.get('firmware_params', {}).items():
+                    if isinstance(values, dict):
+                        for pname, value in values.items():
+                            cf.setFirmwareParam(group, pname, value)
+        self.add_on_set_parameters_callback(self._on_set_firmware_params)
+
         for name, _ in self.cfs.items():
             pub = self.create_publisher(
                     String,
@@ -236,6 +251,19 @@ class CrazyflieServer(Node):
 
         for vis in self.visualizations:
             vis.step(self.backend.time(), states_next, states_desired, actions)
+
+    def _on_set_firmware_params(self, params):
+        """Forward <cf>.params.<group>.<name> and all.params.<group>.<name> to the SILs that model them."""
+        for param in params:
+            parts = param.name.split('.')
+            if len(parts) != 4 or parts[1] != 'params':
+                continue
+            targets = self.cfs.values() if parts[0] == 'all' else [self.cfs[parts[0]]] \
+                if parts[0] in self.cfs else []
+            for cf in targets:
+                if cf.setFirmwareParam(parts[2], parts[3], param.value):
+                    self.get_logger().info(f'[{cf.name}] firmware parameter {parts[2]}.{parts[3]} = {param.value}')
+        return SetParametersResult(successful=True)
 
     def _param_to_dict(self, param_ros):
         """Turn ROS 2 parameters from the node into a dict."""
