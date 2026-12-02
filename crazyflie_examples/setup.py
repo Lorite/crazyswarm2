@@ -37,6 +37,12 @@ setup(
             'hello_world = crazyflie_examples.hello_world:main',
             'nice_hover = crazyflie_examples.nice_hover:main',
             'figure8 = crazyflie_examples.figure8:main',
+            'small_rectangle_absolute = crazyflie_examples.small_rectangle_absolute:main',
+            'generate_small_rectangle_absolute = crazyflie_examples.generate_small_rectangle_absolute:main',
+            'yaw_rotation = crazyflie_examples.yaw_rotation:main',
+            'generate_yaw_rotation = crazyflie_examples.generate_yaw_rotation:main',
+            'takeoff_bob_rotate = crazyflie_examples.takeoff_bob_rotate:main',
+            'generate_takeoff_bob_rotate = crazyflie_examples.generate_takeoff_bob_rotate:main',
             'goto_unicast = crazyflie_examples.goto_unicast:main',
             'group_mask = crazyflie_examples.group_mask:main',
             'multi_trajectory = crazyflie_examples.multi_trajectory:main',
@@ -46,7 +52,8 @@ setup(
             'infinite_flight = crazyflie_examples.infinite_flight:main',
             'arming = crazyflie_examples.arming:main',
             'vel_mux = crazyflie_examples.vel_mux:main',
-            'simple_mapper_multiranger = crazyflie_examples.simple_mapper_multiranger:main'
+            'simple_mapper_multiranger = crazyflie_examples.simple_mapper_multiranger:main',
+            'panic_button = crazyflie_examples.panic_button:main',
         ],
     },
 )

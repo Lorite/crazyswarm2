@@ -11,6 +11,13 @@ def main():
     swarm = Crazyswarm()
     timeHelper = swarm.timeHelper
     allcfs = swarm.allcfs
+
+    # Arm before takeoff (required for Crazyflie 2.1 Brushless; harmless on
+    # brushed — the brushed CF auto-armed, the brushless will not spin unarmed).
+    for cf in allcfs.crazyflies:
+        cf.arm(True)
+    timeHelper.sleep(1.0)
+
     trajs = []
     n = 2  # number of distinct trajectories
 
@@ -21,11 +28,6 @@ def main():
         traj = Trajectory()
         traj.loadcsv(Path(__file__).parent / f'data/multi_trajectory/traj{i}.csv')
         trajs.append(traj)
-
-    # Crazyflie 2.1 Brushless (and Bolt-based drones) must be armed before flight.
-    # Either arm using the joystick or uncomment the following lines.
-    # allcfs.arm(True)
-    # timeHelper.sleep(1.0)
 
     TRIALS = 1
     TIMESCALE = 1.0
@@ -46,11 +48,9 @@ def main():
         allcfs.land(targetHeight=0.06, duration=2.0)
         timeHelper.sleep(3.0)
 
-    # Disarm, if armed above (Crazyflie 2.1 Brushless and Bolt-based drones).
-    # allcfs.arm(False)
-
     # disable logging
     allcfs.setParam('usd.logging', 0)
+    allcfs.arm(False)
 
 
 if __name__ == '__main__':
