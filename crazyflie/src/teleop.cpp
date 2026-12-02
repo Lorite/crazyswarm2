@@ -53,6 +53,11 @@ public:
         this->get_parameter<float>("initial_position.y", state_.y);
         this->declare_parameter<float>("initial_position.z");
         this->get_parameter<float>("initial_position.z", state_.z);
+        // The yaw state was never initialized, so the first cmd_vel_world setpoint after the takeoff carried an
+        // indeterminate heading: -86 deg in every teleop flight of 2026-11-12 and 2026-11-16 on the Lorite rig,
+        // which turned the drone right after liftoff until the pilot turned it back (Lorite/lorite_ros2_humble_phd
+        // #179). Start at 0, the heading of a drone placed nose along +x on the pad.
+        state_.yaw = 0.0f;
 
         // declare cmd_rpy params
         declareAxis("cmd_rpy.roll");
