@@ -101,6 +101,17 @@ class CrazyflieSIL:
         self.wdt_shutdown = False
         self._warned_ignored = False
 
+        # streamloss of the Lorite crazyflie-firmware (stream_loss_land.c, branch lorite/stream-loss-land,
+        # 2026-12-02): a stream of position setpoints older than lossMs hands over to a high-level landing at
+        # landVel, and streamed setpoints are dropped until the host sends notifySetpointsStop or a takeoff
+        # (not at touchdown: a host that still streams would make the landed drone take off). Off by default here, like
+        # the flight build without it; on with the firmware parameter streamloss.enable (setFirmwareParam).
+        self.stream_loss_enable = False
+        self.stream_loss_ms = 400
+        self.stream_loss_land_vel = 0.25
+        self.stream_loss_active = False
+        self.stream_loss_count = 0
+
         # latest sensor values.
         self.state = firm.state_t()
         self.state.position.x = self.initialPosition[0]
@@ -146,6 +157,7 @@ class CrazyflieSIL:
 
     @_high_level
     def takeoff(self, targetHeight, duration, groupMask=0):
+        self.stream_loss_active = False   # streamLossLandClear: a new flight
         if self._isGroup(groupMask):
             self.mode = CrazyflieSIL.MODE_HIGH_POLY
             targetYaw = 0.0
@@ -234,6 +246,7 @@ class CrazyflieSIL:
         """Hand back to the high-level commander (commanderRelaxPriority). The firmware ignores
         remainValidMillisecs since the push-based high-level commander (bitcraze #903, 2022): the
         stopped planner sends a null setpoint at once, so the drone falls until a land() or goTo()."""
+        self.stream_loss_active = False   # streamLossLandClear: the host ended its stream
         if not self.stream_latched:
             return
         self.stream_latched = False
@@ -243,7 +256,23 @@ class CrazyflieSIL:
         self.cmdHl_vel = copy_svec(self.state.velocity)
         self.cmdHl_yaw = np.radians(self.state.attitude.yaw)
 
+    def setFirmwareParam(self, group, name, value):
+        """The firmware parameters the simulator models. Returns False for any other."""
+        if group != 'streamloss':
+            return False
+        if name == 'enable':
+            self.stream_loss_enable = bool(int(value))
+        elif name == 'lossMs':
+            self.stream_loss_ms = int(value)
+        elif name == 'landVel':
+            self.stream_loss_land_vel = float(value)
+        else:
+            return False
+        return True
+
     def cmdFullState(self, pos, vel, acc, yaw, omega):
+        if self.stream_loss_active:
+            return   # commanderSetSetpoint drops streamed setpoints while a lost stream lands
         self.stream_latched = True
         self.stream_t = self.time_func()
         firm.plan_stop(self.planner)   # commanderSetSetpoint stops the planner on every streamed setpoint
@@ -375,6 +404,21 @@ class CrazyflieSIL:
             return sim_data_types.Action([0, 0, 0, 0])
 
         time_in_seconds = self.time_func()
+        if (self.stream_loss_enable and not self.stream_loss_active and self.stream_latched
+                and self.mode == CrazyflieSIL.MODE_LOW_FULLSTATE
+                and time_in_seconds - self.stream_t > self.stream_loss_ms / 1000.0):
+            # streamLossLandUpdate: relax the priority, then land from the estimate (crtpCommanderHighLevelLand
+            # WithVelocity to 0.05 m). The stream is cmdFullState, so x, y and z are absolute positions.
+            print(f'[{self.name}] stream of position setpoints lost for '
+                  f'{(time_in_seconds - self.stream_t) * 1000:.0f} ms: landing (streamloss)', flush=True)
+            self.notifySetpointsStop()
+            self.stream_loss_active = True   # after the notify, which is the host's way to clear it
+            self.stream_loss_count += 1
+            height = 0.05
+            duration = max(abs(self.cmdHl_pos.z - height) / max(self.stream_loss_land_vel, 1e-3), 0.1)
+            firm.plan_land(self.planner, self.cmdHl_pos, self.cmdHl_yaw, height, self.cmdHl_yaw, duration,
+                           time_in_seconds)
+            self.getSetpoint()
         if self.stream_latched and self.mode == CrazyflieSIL.MODE_LOW_FULLSTATE:
             age = time_in_seconds - self.stream_t
             if age > CrazyflieSIL.STREAM_WDT_SHUTDOWN_S:
