@@ -622,7 +622,10 @@ class Crazyflie:
         self.cmdFullStateMsg.acc.x = acc[0]
         self.cmdFullStateMsg.acc.y = acc[1]
         self.cmdFullStateMsg.acc.z = acc[2]
-        q = rowan.from_euler(0, 0, yaw)
+        # Yaw about z. rowan's default convention is intrinsic zyx, where the third angle is the rotation about x,
+        # so from_euler(0, 0, yaw) encoded the yaw as a roll and the firmware (quat2rpy(q).z) and crazyflie_sim
+        # read a yaw of 0. Upstream fixed it in c94b33f by moving to tf_transformations.
+        q = rowan.from_euler(0, 0, yaw, convention='xyz', axis_type='extrinsic')
         self.cmdFullStateMsg.pose.orientation.w = q[0]
         self.cmdFullStateMsg.pose.orientation.x = q[1]
         self.cmdFullStateMsg.pose.orientation.y = q[2]
@@ -1098,7 +1101,10 @@ class CrazyflieServer(rclpy.node.Node):
         self.cmdFullStateMsg.acc.x = acc[0]
         self.cmdFullStateMsg.acc.y = acc[1]
         self.cmdFullStateMsg.acc.z = acc[2]
-        q = rowan.from_euler(0, 0, yaw)
+        # Yaw about z. rowan's default convention is intrinsic zyx, where the third angle is the rotation about x,
+        # so from_euler(0, 0, yaw) encoded the yaw as a roll and the firmware (quat2rpy(q).z) and crazyflie_sim
+        # read a yaw of 0. Upstream fixed it in c94b33f by moving to tf_transformations.
+        q = rowan.from_euler(0, 0, yaw, convention='xyz', axis_type='extrinsic')
         self.cmdFullStateMsg.pose.orientation.w = q[0]
         self.cmdFullStateMsg.pose.orientation.x = q[1]
         self.cmdFullStateMsg.pose.orientation.y = q[2]
